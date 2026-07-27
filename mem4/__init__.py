@@ -407,6 +407,48 @@ class Mem4MemoryProvider(MemoryProvider):
                 "mem4 refine persist-after-dream (%s) failed (non-fatal): %s",
                 reason, e,
             )
+        # Phase 2 — LLM 語意合併/重分類(mode: off|dry-run|on,預設 off)。
+        try:
+            self._llm_merge_after_dream()
+        except Exception as e:
+            logger.debug(
+                "mem4 llm-merge after-dream (%s) failed (non-fatal): %s", reason, e)
+
+    def _resolve_llm_merge_mode(self) -> str:
+        """memory.mem4.llm_merge.mode — off(預設)| dry-run | on。"""
+        cfg = self._config or {}
+        lm = cfg.get("llm_merge") if isinstance(cfg.get("llm_merge"), dict) else None
+        mode = (lm or {}).get("mode")
+        if mode is None:
+            try:
+                from hermes_cli.config import load_config
+                config = load_config()
+                memory = config.get("memory", {}) if isinstance(config, dict) else {}
+                m4 = memory.get("mem4", {}) if isinstance(memory, dict) else {}
+                lmc = m4.get("llm_merge", {}) if isinstance(m4, dict) else {}
+                mode = lmc.get("mode") if isinstance(lmc, dict) else None
+            except Exception:
+                mode = None
+        mode = str(mode or "off").lower()
+        return mode if mode in ("off", "dry-run", "on") else "off"
+
+    def _llm_merge_after_dream(self) -> None:
+        """做完夢後的 Phase 2:dry-run 出提案檔;on 驗證通過即套用。非致命。"""
+        mode = self._resolve_llm_merge_mode()
+        if mode == "off" or not self._hermes_home:
+            return
+        from agent.plugin_llm import PluginLlm
+        from .usermind import make_plugin_llm_adapter
+        from .llm_merge import LlmMergePlanner
+        llm = make_plugin_llm_adapter(
+            PluginLlm(plugin_id="mem4"), purpose="mem4-llm-merge", max_tokens=800)
+        planner = LlmMergePlanner(self._hermes_home, llm=llm)
+        if mode == "on":
+            result = planner.apply()
+            logger.info("mem4 llm-merge (on): %s", result)
+        else:
+            planner.refresh_proposal()
+            logger.info("mem4 llm-merge (dry-run): proposal refreshed")
 
     def _resolve_user_summary_enabled(self) -> bool:
         """memory.mem4.user_summary.enabled — **default False (disabled)**.

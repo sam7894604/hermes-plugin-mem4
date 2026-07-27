@@ -186,6 +186,43 @@ def cmd_dream(args) -> None:
     print()
 
 
+def cmd_llm_merge(args) -> None:
+    """Phase 2 — LLM 語意合併/重分類(merge 同清單重複、move 放錯桶的條目)。
+
+    預設 dry-run 只出提案;``--apply`` 經確定性硬驗證後套用(先備份,可
+    ``hermes mem4 refine [--user] --restore`` 還原)。
+    """
+    from hermes_constants import get_hermes_home
+    _ensure_importable()
+    from mem4.llm_merge import LlmMergePlanner
+    from mem4.usermind import make_plugin_llm_adapter
+
+    try:
+        from agent.plugin_llm import PluginLlm
+        llm = make_plugin_llm_adapter(
+            PluginLlm(plugin_id="mem4"), purpose="mem4-llm-merge", max_tokens=800)
+    except Exception as e:
+        print(f"\n  ⚠️ 無法取得 host LLM（{e}）— 無法出提案。\n")
+        return
+    p = LlmMergePlanner(get_hermes_home(), llm=llm)
+    plan = p.plan()
+    print(p.render(plan))
+    if getattr(args, "apply", False):
+        result = p.apply(plan)
+        print("mem4 llm-merge --apply\n" + "─" * 32)
+        if result.get("applied"):
+            mc, uc = result["memory_chars"], result["user_chars"]
+            print(f"  已套用：merge {result['merges']} 筆、move {result['moves']} 筆")
+            print(f"  MEMORY.md：{mc[0]} → {mc[1]} 字；USER.md：{uc[0]} → {uc[1]} 字")
+            print(f"  備份 stamp：{result['stamp']}（還原：hermes mem4 refine "
+                  f"[--user] --restore {result['stamp']}）\n")
+        else:
+            print(f"  未套用：{result.get('reason')}\n")
+    else:
+        print("  這是提案（dry-run），未改動任何檔案。--apply 經硬驗證後才套用"
+              "（會先備份、可還原）。\n")
+
+
 def cmd_doctor(args) -> None:
     """C-⑤ — read-only health check across every mem4 component.
 
@@ -298,6 +335,13 @@ def register_cli(subparser) -> None:
     dream_p.add_argument("--no-refine", action="store_true",
                          help="Skip the refine persist follow-through (mirror dedup only).")
     dream_p.set_defaults(func=cmd_dream)
+    llm_merge_p = sub.add_parser(
+        "llm-merge",
+        help="LLM semantic merge / reclassify entries (Phase 2); proposal by default.",
+    )
+    llm_merge_p.add_argument("--apply", action="store_true",
+                             help="Apply validated ops (backup first, restorable).")
+    llm_merge_p.set_defaults(func=cmd_llm_merge)
     doctor_p = sub.add_parser(
         "doctor",
         help="Health check every component (recall/prefetch/refine/dream); warns on idle.",
@@ -346,4 +390,5 @@ def mem4_command(args) -> None:
         print("  hermes mem4 dream     Manually trigger Dream consolidation (--force bypasses gate)")
         print("  hermes mem4 doctor    Health-check every component; warn on silent idle")
         print("  hermes mem4 refine    Propose/apply MEMORY.md hot-zone slimming (§3)")
+        print("  hermes mem4 llm-merge LLM semantic merge / reclassify entries (Phase 2)")
         print("  hermes mem4 usermind  Propose/apply a USER mind/preference summary (§11)\n")
