@@ -40,6 +40,7 @@ from .audit import estimate_tokens
 #: 精煉產物落地位置（皆在 mem4-owned 樹下；內建檔不在此列）。
 BACKUP_DIRNAME = "_refine_backups"
 PROPOSAL_FILENAME = "_refine_proposal.md"
+USER_PROPOSAL_FILENAME = "_user_refine_proposal.md"
 STATE_FILENAME = "_refine_state.json"
 
 #: **必須與 tools/memory_tool.py 的 ENTRY_DELIMITER 一致。** MEMORY.md 是 memory 工具
@@ -65,6 +66,8 @@ _SUMMARY_CHARS = 80
 
 #: 內建 memory 工具的 MEMORY.md 字元上限(memory.memory_char_limit,預設 2200)。
 DEFAULT_MEMORY_CHAR_LIMIT = 2200
+#: 內建 memory 工具的 USER.md 字元上限(memory.user_char_limit,預設 1375)。
+DEFAULT_USER_CHAR_LIMIT = 1375
 #: 填充率 ≥ 此值 ⇒ 進入「積極保存」模式(接近上限、模型快要開始驅逐舊條目)。
 REFINE_AGGRESSIVE_FILL = 0.80
 #: 平時(填充率低)只抽「失控超長」的核心條目,單純防無限膨脹。
@@ -158,30 +161,47 @@ class RefinePlan:
 class RefinePlanner:
     """精煉引擎。純檔案操作、無網路、無 LLM。"""
 
-    def __init__(self, hermes_home, *, auditor=None, char_limit=None):
+    def __init__(self, hermes_home, *, auditor=None, char_limit=None,
+                 target: str = "memory"):
+        """``target``: ``"memory"``(預設,MEMORY.md)或 ``"user"``(USER.md)。
+
+        兩個 target 共用同一套抽取/備份/冪等/還原機制,但來源檔、字元上限、
+        備份前綴與 state hash key 各自獨立(2026-07-27:USER.md 原本完全沒有
+        瘦身管道,98% 滿只能靠模型驅逐舊條目 = 資訊永久流失)。
+        """
         self.home = Path(hermes_home)
-        self.memory_path = self.home / "memories" / "MEMORY.md"
+        self.target = target if target in ("memory", "user") else "memory"
+        _is_mem = self.target == "memory"
+        self.source_name = "MEMORY.md" if _is_mem else "USER.md"
+        self.memory_path = self.home / "memories" / self.source_name
         self.mem4_root = self.home / "mem4"
         self.backup_dir = self.mem4_root / BACKUP_DIRNAME
-        self.proposal_path = self.mem4_root / PROPOSAL_FILENAME
+        self.proposal_path = self.mem4_root / (
+            PROPOSAL_FILENAME if _is_mem else USER_PROPOSAL_FILENAME)
         self.state_path = self.mem4_root / STATE_FILENAME
+        self._backup_prefix = "MEMORY-" if _is_mem else "USER-"
+        self._state_key = "last_applied_hash" if _is_mem else "user_last_applied_hash"
         self.auditor = auditor
-        #: Built-in MEMORY.md char cap — the C-② preservation trigger reference.
-        self.char_limit = int(char_limit) if char_limit else self._resolve_char_limit()
+        #: Built-in hot-zone char cap — the C-② preservation trigger reference.
+        self.char_limit = (int(char_limit) if char_limit
+                           else self._resolve_char_limit(self.target))
 
     @staticmethod
-    def _resolve_char_limit() -> int:
-        """Read ``memory.memory_char_limit`` (default 2200). No network."""
+    def _resolve_char_limit(target: str = "memory") -> int:
+        """Read ``memory.{memory,user}_char_limit`` from config. No network."""
+        key = "memory_char_limit" if target == "memory" else "user_char_limit"
+        default = (DEFAULT_MEMORY_CHAR_LIMIT if target == "memory"
+                   else DEFAULT_USER_CHAR_LIMIT)
         try:
             from hermes_cli.config import load_config
             config = load_config()
             memory = config.get("memory", {}) if isinstance(config, dict) else {}
-            v = memory.get("memory_char_limit")
+            v = memory.get(key)
             if v:
                 return int(v)
         except Exception:
             pass
-        return DEFAULT_MEMORY_CHAR_LIMIT
+        return default
 
     # -- C-② heuristic candidate selection (deterministic, no LLM) -----------
 
@@ -379,10 +399,10 @@ class RefinePlanner:
     def render_plan(self, plan: RefinePlan) -> str:
         lines = ["", "mem4 refine — 精煉提案 (dry-run)", "─" * 40]
         if not plan.source_exists:
-            lines += [f"  找不到 MEMORY.md：{self.memory_path}", ""]
+            lines += [f"  找不到 {self.source_name}：{self.memory_path}", ""]
             return "\n".join(lines)
         if not plan.changed:
-            lines += ["  MEMORY.md 已是精煉態（無新 inline 內容）—— 無需精煉。", ""]
+            lines += [f"  {self.source_name} 已是精煉態（無新 inline 內容）—— 無需精煉。", ""]
             return "\n".join(lines)
         pct = (100 * plan.bytes_saved / plan.before_bytes) if plan.before_bytes else 0
         mode = "積極保存(接近上限)" if plan.aggressive else "被動(防膨脹)"
@@ -392,7 +412,7 @@ class RefinePlanner:
             f"  熱區填充：{plan.fill_ratio:.0%}（上限 {self.char_limit} 字）· 模式：{mode}",
             f"  本輪抽出/更新微檔：{plan.n_microfiles}"
             + (f"（其中保存抽取核心條目 {len(plan.promoted)}）" if plan.promoted else ""),
-            f"  MEMORY.md：{plan.before_bytes} → {plan.after_bytes} bytes "
+            f"  {self.source_name}：{plan.before_bytes} → {plan.after_bytes} bytes "
             f"（縮小 {plan.bytes_saved} bytes / {pct:.0f}%）",
             f"  token 估計：{plan.before_tokens} → {plan.after_tokens} tokens",
         ]
@@ -437,9 +457,10 @@ class RefinePlanner:
     def _save_state(self, applied_hash: str) -> None:
         try:
             self.mem4_root.mkdir(parents=True, exist_ok=True)
+            state = self._load_state()  # merge:保留另一個 target 的 hash
+            state[self._state_key] = applied_hash
             self.state_path.write_text(
-                json.dumps({"last_applied_hash": applied_hash}, ensure_ascii=False),
-                encoding="utf-8")
+                json.dumps(state, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
 
@@ -453,7 +474,7 @@ class RefinePlanner:
         """備份 → 合併寫微檔 → 原子改寫 MEMORY.md。失敗則原檔零改動。"""
         plan = plan or self.plan()
         if not plan.source_exists:
-            return {"applied": False, "reason": "no MEMORY.md"}
+            return {"applied": False, "reason": f"no {self.source_name}"}
         if not plan.changed:
             # 已是精煉態：把 hash 記下（讓 apply_if_changed 快取），視為 no-op。
             self._save_state(self._hash(plan._before_text_cached))
@@ -463,8 +484,8 @@ class RefinePlanner:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = self._utc_stamp()
 
-        # 1) 備份 MEMORY.md（第一優先）。
-        backup_path = self.backup_dir / f"MEMORY-{stamp}.md"
+        # 1) 備份來源檔(第一優先)。
+        backup_path = self.backup_dir / f"{self._backup_prefix}{stamp}.md"
         backup_path.write_text(plan._before_text_cached, encoding="utf-8")
 
         # 2) 合併寫微檔；內容有變的既有微檔先備份 —— 絕不靜默覆蓋。
@@ -527,8 +548,8 @@ class RefinePlanner:
         """
         text = self._read_source()
         if text is None:
-            return {"applied": False, "reason": "no MEMORY.md"}
-        if self._load_state().get("last_applied_hash") == self._hash(text):
+            return {"applied": False, "reason": f"no {self.source_name}"}
+        if self._load_state().get(self._state_key) == self._hash(text):
             return {"applied": False, "reason": "unchanged since last refine"}
         plan = self.plan()
         if not plan.changed:
@@ -541,7 +562,7 @@ class RefinePlanner:
     def list_backups(self) -> List[Path]:
         if not self.backup_dir.is_dir():
             return []
-        return sorted(self.backup_dir.glob("MEMORY-*.md"))
+        return sorted(self.backup_dir.glob(f"{self._backup_prefix}*.md"))
 
     def restore(self, ts: Optional[str] = None) -> dict:
         backups = self.list_backups()

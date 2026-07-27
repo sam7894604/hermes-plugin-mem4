@@ -105,13 +105,15 @@ def cmd_refine(args) -> None:
         Path(home) / "mem4" / AUDIT_DB_FILENAME,
         enabled=True, arm="experiment", session_id="cli-refine",
     )
-    planner = RefinePlanner(home, auditor=auditor)
+    target = "user" if getattr(args, "user", False) else "memory"
+    planner = RefinePlanner(home, auditor=auditor, target=target)
+    flag = "--user " if target == "user" else ""
 
     if getattr(args, "restore", False):
         result = planner.restore(getattr(args, "ts", None))
         print("\nmem4 refine --restore\n" + "─" * 32)
         if result.get("restored"):
-            print(f"  已還原 MEMORY.md ← {result['from']}\n")
+            print(f"  已還原 {planner.source_name} ← {result['from']}\n")
         else:
             print(f"  未還原：{result.get('reason')}\n")
             backups = planner.list_backups()
@@ -129,12 +131,12 @@ def cmd_refine(args) -> None:
         result = planner.apply(plan)
         print("mem4 refine --apply\n" + "─" * 32)
         if result.get("applied"):
-            print(f"  已改寫 MEMORY.md（{result['before_bytes']} → "
+            print(f"  已改寫 {planner.source_name}（{result['before_bytes']} → "
                   f"{result['after_bytes']} bytes）")
             print(f"  微檔：{result['microfiles']}  "
                   f"（覆寫既有並備份：{result['overwritten_microfiles']}）")
             print(f"  備份：{result['backup']}")
-            print(f"  還原：hermes mem4 refine --restore {result['stamp']}\n")
+            print(f"  還原：hermes mem4 refine {flag}--restore {result['stamp']}\n")
         else:
             print(f"  未套用：{result.get('reason')}\n")
 
@@ -170,14 +172,18 @@ def cmd_dream(args) -> None:
     if getattr(args, "no_refine", False):
         print("  （--no-refine：略過 refine 跟跑）\n")
         return
-    result = RefinePlanner(home).apply_if_changed()
-    if result.get("applied"):
-        print(f"  refine 跟跑：MEMORY.md {result['before_bytes']} → "
-              f"{result['after_bytes']} bytes（微檔 {result['microfiles']}）")
-        print(f"  備份：{result['backup']}")
-        print(f"  還原：hermes mem4 refine --restore {result['stamp']}\n")
-    else:
-        print(f"  refine 跟跑：未套用（{result.get('reason', 'no change')}）\n")
+    for target, flag in (("memory", ""), ("user", "--user ")):
+        planner = RefinePlanner(home, target=target)
+        result = planner.apply_if_changed()
+        if result.get("applied"):
+            print(f"  refine 跟跑：{planner.source_name} {result['before_bytes']} → "
+                  f"{result['after_bytes']} bytes（微檔 {result['microfiles']}）")
+            print(f"  備份：{result['backup']}")
+            print(f"  還原：hermes mem4 refine {flag}--restore {result['stamp']}")
+        else:
+            print(f"  refine 跟跑：{planner.source_name} 未套用"
+                  f"（{result.get('reason', 'no change')}）")
+    print()
 
 
 def cmd_doctor(args) -> None:
@@ -305,8 +311,10 @@ def register_cli(subparser) -> None:
                           help="Preview the proposal only (default).")
     refine_p.add_argument("--apply", action="store_true",
                           help="Apply: backup, extract microfiles, rewrite MEMORY.md.")
+    refine_p.add_argument("--user", action="store_true",
+                          help="Target USER.md instead of MEMORY.md.")
     refine_p.add_argument("--restore", action="store_true",
-                          help="Restore MEMORY.md from a refine backup.")
+                          help="Restore the target file from a refine backup.")
     refine_p.add_argument("ts", nargs="?", default=None,
                           help="Optional backup timestamp for --restore (default: latest).")
     refine_p.set_defaults(func=cmd_refine)

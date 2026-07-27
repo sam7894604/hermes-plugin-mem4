@@ -343,9 +343,11 @@ class Mem4MemoryProvider(MemoryProvider):
             logger.debug("mem4 user-mind summary refresh failed (non-fatal): %s", e)
 
     def _refresh_refine_proposal(self, hermes_home) -> None:
-        """Write the latest refine proposal to a mem4-owned file. Never applies."""
+        """Write the latest refine proposals to mem4-owned files. Never applies."""
         from .refine import RefinePlanner
         RefinePlanner(hermes_home, auditor=self._auditor).refresh_proposal()
+        RefinePlanner(hermes_home, auditor=self._auditor,
+                      target="user").refresh_proposal()
 
     def _resolve_refine_persist_on_dream(self) -> bool:
         """memory.mem4.refine.persist_on_dream (default False — proposal-only)."""
@@ -367,10 +369,15 @@ class Mem4MemoryProvider(MemoryProvider):
         return False
 
     def _persist_refine(self, hermes_home) -> None:
-        """Dream④ periodic re-refine (opt-in). Idempotent: no-op if MEMORY.md
-        is unchanged since the last refine. Backup + atomic + restorable."""
+        """Dream④ periodic re-refine (opt-in). Idempotent: no-op if the source
+        is unchanged since the last refine. Backup + atomic + restorable.
+
+        2026-07-27:同時精煉 MEMORY.md 與 USER.md 兩個熱區——USER.md 原本沒有
+        任何瘦身管道,98% 滿只能靠模型驅逐舊條目(= 資訊永久流失)。"""
         from .refine import RefinePlanner
         RefinePlanner(hermes_home, auditor=self._auditor).apply_if_changed()
+        RefinePlanner(hermes_home, auditor=self._auditor,
+                      target="user").apply_if_changed()
 
     def _dream_consolidate(self, reason: str) -> None:
         """④ Dream gate + §3 follow-through(2026-07-27).
