@@ -190,6 +190,7 @@ class Mem4MemoryProvider(MemoryProvider):
         self._ran_migration = False
         self._state: Dict[str, Any] = {}
         self._dream: Optional[DreamProcessor] = None
+        self._hermes_home: Optional[Path] = None
         # ① FTS5 recall
         self._recall: Optional[RecallStore] = None
         self._prefetch_cap = DEFAULT_PREFETCH_CAP
@@ -255,6 +256,7 @@ class Mem4MemoryProvider(MemoryProvider):
         self._agent_context = kwargs.get("agent_context", "primary")
 
         hermes_home = kwargs.get("hermes_home") or _default_hermes_home()
+        self._hermes_home = Path(hermes_home)
         self._root = Path(hermes_home) / "mem4"
 
         kind = self._resolve_backend_kind()
@@ -369,6 +371,35 @@ class Mem4MemoryProvider(MemoryProvider):
         is unchanged since the last refine. Backup + atomic + restorable."""
         from .refine import RefinePlanner
         RefinePlanner(hermes_home, auditor=self._auditor).apply_if_changed()
+
+    def _dream_consolidate(self, reason: str) -> None:
+        """④ Dream gate + §3 follow-through(2026-07-27).
+
+        Runs the Dream trigger gate for ``reason``; when a consolidation
+        ACTUALLY ran, immediately re-refines the hot zone in the same breath
+        (``refine.persist_on_dream`` opt-in) so「做夢」also shrinks L0 — not
+        only the mirror. Before this, only the session-start path persisted
+        refine; session_end / pre_compress / threshold dreams left MEMORY.md
+        untouched. apply_if_changed() is idempotent (hash-gated), backup +
+        atomic + restorable. Non-fatal: never blocks the turn.
+        """
+        if not self._dream:
+            return
+        try:
+            result = self._dream.maybe_consolidate(reason)
+        except Exception as e:
+            logger.debug("mem4 dream (%s) failed (non-fatal): %s", reason, e)
+            return
+        if not getattr(result, "ran", False):
+            return
+        try:
+            if self._resolve_refine_persist_on_dream() and self._hermes_home:
+                self._persist_refine(self._hermes_home)
+        except Exception as e:
+            logger.debug(
+                "mem4 refine persist-after-dream (%s) failed (non-fatal): %s",
+                reason, e,
+            )
 
     def _resolve_user_summary_enabled(self) -> bool:
         """memory.mem4.user_summary.enabled — **default False (disabled)**.
@@ -666,10 +697,7 @@ class Mem4MemoryProvider(MemoryProvider):
         """
         if not self._active or not self._dream:
             return
-        try:
-            self._dream.maybe_consolidate("session_end")
-        except Exception as e:
-            logger.debug("mem4 dream (session_end) failed (non-fatal): %s", e)
+        self._dream_consolidate("session_end")
 
     # -- ① FTS5 recall: indexing / backfill ----------------------------------
 
@@ -1089,10 +1117,7 @@ class Mem4MemoryProvider(MemoryProvider):
         # L2/L3 (principle ④). The trigger gate still applies (idle/threshold/
         # staleness), so this is cheap when there is nothing to do. Non-fatal.
         if self._dream:
-            try:
-                self._dream.maybe_consolidate("pre_compress")
-            except Exception as e:
-                logger.debug("mem4 dream (pre_compress) failed (non-fatal): %s", e)
+            self._dream_consolidate("pre_compress")
         legend = (
             "mem4 路由碼：§sys 系統 · §fam 人物 · §vlt 知識 · §adr 決策 · "
             "§proto 協定；用 mem_route(code) 按需讀冷區微檔。"
@@ -1133,9 +1158,9 @@ class Mem4MemoryProvider(MemoryProvider):
         if self._dream:
             try:
                 self._dream.record_signal(1)
-                self._dream.maybe_consolidate("threshold")
             except Exception as e:
-                logger.debug("mem4 dream (on_memory_write) failed (non-fatal): %s", e)
+                logger.debug("mem4 dream signal (on_memory_write) failed (non-fatal): %s", e)
+            self._dream_consolidate("threshold")
 
     def _mirror_write(self, target: str, action: str, content: str) -> None:
         assert self._root is not None
