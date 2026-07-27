@@ -187,13 +187,23 @@ class DreamProcessor:
                     return True, "staleness"
         return False, "below threshold, within staleness window"
 
-    def maybe_consolidate(self, reason: str, *, now: Optional[datetime] = None) -> DreamResult:
-        """Consolidate if a trigger condition holds and the lock is free."""
+    def maybe_consolidate(
+        self, reason: str, *, now: Optional[datetime] = None, force: bool = False
+    ) -> DreamResult:
+        """Consolidate if a trigger condition holds and the lock is free.
+
+        ``force=True`` (manual CLI path) bypasses the trigger gate — no signal
+        or threshold needed — but the feature flag still wins (disabled ⇒
+        complete no-op) and the lock is still honoured (no double-run).
+        """
         if not self.enabled:
             return DreamResult(ran=False, reason=reason, skipped="disabled")
         now = now or _now()
         state = self.load()
-        should, why = self._should_run(state, now)
+        if force:
+            should, why = True, "forced"
+        else:
+            should, why = self._should_run(state, now)
         if not should:
             return DreamResult(ran=False, reason=reason, skipped=why)
 

@@ -139,6 +139,47 @@ def cmd_refine(args) -> None:
             print(f"  未套用：{result.get('reason')}\n")
 
 
+def cmd_dream(args) -> None:
+    """④ — 手動觸發 Dream 整併(mirror 去重 + 跟跑 refine persist)。
+
+    預設仍走觸發 gate(idle/threshold/staleness,和自動路徑同語意);
+    ``--force`` 跳過 gate 直接做夢(feature flag 與 lock 仍有效)。
+    做夢真的跑了之後預設跟跑 refine persist(冪等、先備份、可
+    ``hermes mem4 refine --restore`` 還原);``--no-refine`` 只整 mirror。
+    """
+    from pathlib import Path
+    from hermes_constants import get_hermes_home
+    _ensure_importable()
+    from mem4.dream import DreamProcessor
+    from mem4.refine import RefinePlanner
+
+    home = get_hermes_home()
+    dp = DreamProcessor(Path(home) / "mem4")
+    res = dp.maybe_consolidate("cli", force=getattr(args, "force", False))
+    print("\nmem4 dream\n" + "─" * 32)
+    if not res.ran:
+        print(f"  未做夢：{res.skipped}")
+        if not getattr(args, "force", False):
+            print("  （--force 可跳過觸發 gate 強制做夢）\n")
+        else:
+            print()
+        return
+    print(f"  已做夢（reason={res.reason}）")
+    for name, t in (res.targets or {}).items():
+        print(f"    {name}: {t['before']} → {t['after']} 條")
+    if getattr(args, "no_refine", False):
+        print("  （--no-refine：略過 refine 跟跑）\n")
+        return
+    result = RefinePlanner(home).apply_if_changed()
+    if result.get("applied"):
+        print(f"  refine 跟跑：MEMORY.md {result['before_bytes']} → "
+              f"{result['after_bytes']} bytes（微檔 {result['microfiles']}）")
+        print(f"  備份：{result['backup']}")
+        print(f"  還原：hermes mem4 refine --restore {result['stamp']}\n")
+    else:
+        print(f"  refine 跟跑：未套用（{result.get('reason', 'no change')}）\n")
+
+
 def cmd_doctor(args) -> None:
     """C-⑤ — read-only health check across every mem4 component.
 
@@ -242,6 +283,15 @@ def register_cli(subparser) -> None:
         help="Query the local SQLite audit store (real-traffic measurement).",
     )
     audit_p.set_defaults(func=cmd_audit)
+    dream_p = sub.add_parser(
+        "dream",
+        help="Manually trigger a Dream consolidation (④); --force bypasses the gate.",
+    )
+    dream_p.add_argument("--force", action="store_true",
+                         help="Bypass the trigger gate (threshold/staleness/idle).")
+    dream_p.add_argument("--no-refine", action="store_true",
+                         help="Skip the refine persist follow-through (mirror dedup only).")
+    dream_p.set_defaults(func=cmd_dream)
     doctor_p = sub.add_parser(
         "doctor",
         help="Health check every component (recall/prefetch/refine/dream); warns on idle.",
@@ -285,6 +335,7 @@ def mem4_command(args) -> None:
         print("  hermes mem4 rebuild   Rebuild the FTS5 recall index from source files")
         print("  hermes mem4 eval      Run the recall A/B harness (synthetic fixture)")
         print("  hermes mem4 audit     Query the local SQLite audit store (real traffic)")
+        print("  hermes mem4 dream     Manually trigger Dream consolidation (--force bypasses gate)")
         print("  hermes mem4 doctor    Health-check every component; warn on silent idle")
         print("  hermes mem4 refine    Propose/apply MEMORY.md hot-zone slimming (§3)")
         print("  hermes mem4 usermind  Propose/apply a USER mind/preference summary (§11)\n")
