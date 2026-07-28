@@ -273,12 +273,16 @@ class LlmMergePlanner:
         lines.append("")
         return "\n".join(lines)
 
+    def write_proposal(self, plan: dict) -> None:
+        """把提案渲染結果寫入提案檔(CLI dry-run 與 Dream 路徑共用)。"""
+        self.mem4_root.mkdir(parents=True, exist_ok=True)
+        self.proposal_path.write_text(self.render(plan), encoding="utf-8")
+
     def refresh_proposal(self) -> Optional[dict]:
         """Dream dry-run 路徑:出提案寫檔,永不套用。"""
         try:
             plan = self.plan()
-            self.mem4_root.mkdir(parents=True, exist_ok=True)
-            self.proposal_path.write_text(self.render(plan), encoding="utf-8")
+            self.write_proposal(plan)
             return plan
         except Exception:
             return None

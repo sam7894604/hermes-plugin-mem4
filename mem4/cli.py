@@ -207,6 +207,11 @@ def cmd_llm_merge(args) -> None:
     p = LlmMergePlanner(get_hermes_home(), llm=llm)
     plan = p.plan()
     print(p.render(plan))
+    try:
+        p.write_proposal(plan)
+        print(f"  提案已寫入：{p.proposal_path}")
+    except OSError:
+        pass
     if getattr(args, "apply", False):
         result = p.apply(plan)
         print("mem4 llm-merge --apply\n" + "─" * 32)

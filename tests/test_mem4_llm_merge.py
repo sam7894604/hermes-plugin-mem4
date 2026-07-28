@@ -101,3 +101,15 @@ def test_no_llm_is_safe(tmp_path):
     p = LlmMergePlanner(home, llm=None, memory_limit=4000, user_limit=2500)
     assert p.plan()["error"] == "no llm"
     assert not p.apply()["applied"]
+
+
+def test_write_proposal_creates_file(tmp_path):
+    home = _mk(tmp_path)
+    ops = [{"op": "move", "from": "memory", "to": "user", "source": 2}]
+    p = LlmMergePlanner(home, llm=_llm(ops), memory_limit=4000, user_limit=2500)
+    plan = p.plan()
+    p.write_proposal(plan)
+    text = p.proposal_path.read_text(encoding="utf-8")
+    assert "move memory[2]" in text
+    # 只寫提案檔,正本不動
+    assert (home / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "\n§\n".join(MEM)
