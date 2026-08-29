@@ -78,7 +78,16 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
     """
     home = Path(home)
     root = home / "mem4"
-    limit = int(char_limit) if char_limit else DEFAULT_MEMORY_CHAR_LIMIT
+    if char_limit:
+        limit = int(char_limit)
+    else:
+        # 2026-08-29 fix: doctor was reporting the stale 2200 fallback even
+        # after memory_char_limit changed in config — resolve it properly.
+        try:
+            from .refine import RefinePlanner
+            limit = RefinePlanner._resolve_char_limit("memory")
+        except Exception:
+            limit = DEFAULT_MEMORY_CHAR_LIMIT
     comp: Dict[str, Any] = {}
     warn: List[str] = []
 
