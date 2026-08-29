@@ -44,6 +44,21 @@ _HISTORY_PATH = Path(__file__).with_name("history_samples.json")
 # Representative baseline resident size (design spike §7 cites ADR-018's measured
 # ~2,175-char flat MEMORY.md). Overridable.
 _DEFAULT_BASELINE_RESIDENT_CHARS = 2175
+
+
+def _live_resident_chars() -> int:
+    """Actual resident MEMORY.md size (chars) when readable, else the ADR-018
+    era constant. Keeps Layer 3 honest as the hot zone grows (v3 finding: the
+    2,175-char constant had drifted ~2.4x from the real 5,146-byte file)."""
+    import os
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    try:
+        n = len((Path(home) / "memories" / "MEMORY.md").read_text(encoding="utf-8"))
+        if n > 0:
+            return n
+    except Exception:
+        pass
+    return _DEFAULT_BASELINE_RESIDENT_CHARS
 _RECALL_WIN_THRESHOLD = 0.30
 _NOW = 1_780_000_000.0
 
@@ -112,11 +127,13 @@ def load_history_samples(
 
 def deterministic_replay(
     items: List[Dict[str, Any]], *,
-    baseline_resident_chars: int = _DEFAULT_BASELINE_RESIDENT_CHARS,
+    baseline_resident_chars: Optional[int] = None,
     mem4_legend_chars: Optional[int] = None,
     db_path: str = ":memory:", now: float = _NOW, limit: int = 5,
 ) -> Dict[str, Any]:
     """Replay the SAME items against baseline (built-in) and mem4. Deterministic."""
+    if baseline_resident_chars is None:
+        baseline_resident_chars = _live_resident_chars()
     mem4_legend_chars = mem4_legend_chars if mem4_legend_chars is not None else _default_legend_chars()
     baseline_resident_tokens = _chars_to_tokens(baseline_resident_chars)
     legend_tokens = _chars_to_tokens(mem4_legend_chars)
@@ -263,12 +280,14 @@ def gate(replay: Dict[str, Any], resident: Dict[str, Any]) -> Dict[str, Any]:
 def run_all(
     *, items: Optional[List[Dict[str, Any]]] = None,
     history: Optional[List[Dict[str, Any]]] = None,
-    baseline_resident_chars: int = _DEFAULT_BASELINE_RESIDENT_CHARS,
+    baseline_resident_chars: Optional[int] = None,
     baseline_session_chars: Optional[List[int]] = None,
     synthetic_events: Optional[List[Dict[str, Any]]] = None,
     db_path: str = ":memory:",
 ) -> Dict[str, Any]:
     """Run all three measurement layers on fixture/synthetic data."""
+    if baseline_resident_chars is None:
+        baseline_resident_chars = _live_resident_chars()
     items = items if items is not None else load_fixture()
     history = history if history is not None else load_history_samples()
     replay = deterministic_replay(

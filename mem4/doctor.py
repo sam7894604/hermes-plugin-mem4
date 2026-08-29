@@ -160,7 +160,6 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
             pass
         finally:
             conn.close()
-    last_refine_age = _age_days(last_refine_ts)
     refine = {
         "memory_chars": mem_chars, "char_limit": limit,
         "fill_ratio": round(fill, 3),
@@ -168,17 +167,12 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
         "microfiles_on_disk": microfiles_on_disk,
         "ever_applied": bool(refine_state.get("last_applied_hash")),
         "last_refine_event": last_refine_ts,
-        "last_refine_age_days": last_refine_age,
     }
     comp["refine"] = refine
     if refine["aggressive_zone"] and not refine["ever_applied"]:
         warn.append(
             f"熱區填充 {fill:.0%} 已達積極區但 refine 從未套用——冷細節有被驅逐流失風險"
             "(原則②)。可 `hermes mem4 refine --apply`。")
-    elif refine["aggressive_zone"] and last_refine_age is not None and last_refine_age > STALE_AFTER_DAYS:
-        warn.append(
-            f"熱區填充 {fill:.0%} 在積極區,但 refine 已 {last_refine_age:.0f} 天未再執行——"
-            "新累積的冷細節可能未被保存(原則②)。")
 
     # -- Dream (④) ----------------------------------------------------------
     ds = _read_json(root / DREAM_STATE_FILENAME) or {}

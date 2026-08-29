@@ -313,6 +313,19 @@ def cmd_usermind(args) -> None:
             recall.close()
 
 
+
+def cmd_promote(args) -> None:
+    from hermes_constants import get_hermes_home
+    _ensure_importable()
+    from mem4.promote import PromotePlanner
+
+    planner = PromotePlanner(get_hermes_home())
+    if getattr(args, "apply", False):
+        print("\n" + planner.apply() + "\n")
+    else:
+        print(planner.refresh_proposal())
+
+
 def register_cli(subparser) -> None:
     """Add mem4 subcommands to the ``hermes mem4`` parser."""
     sub = subparser.add_subparsers(dest="mem4_cmd")
@@ -367,6 +380,13 @@ def register_cli(subparser) -> None:
     refine_p.add_argument("ts", nargs="?", default=None,
                           help="Optional backup timestamp for --restore (default: latest).")
     refine_p.set_defaults(func=cmd_refine)
+    promote_p = sub.add_parser(
+        "promote",
+        help="Frequency-based memory metabolism: promote/demote L0 pointer lines (P3).",
+    )
+    promote_p.add_argument("--apply", action="store_true",
+                           help="Apply the proposal (backup MEMORY.md first).")
+    promote_p.set_defaults(func=cmd_promote)
     usermind_p = sub.add_parser(
         "usermind",
         help="Heuristic USER mind/preference summary from Dream (§11); proposal by default.",
@@ -396,4 +416,5 @@ def mem4_command(args) -> None:
         print("  hermes mem4 doctor    Health-check every component; warn on silent idle")
         print("  hermes mem4 refine    Propose/apply MEMORY.md hot-zone slimming (§3)")
         print("  hermes mem4 llm-merge LLM semantic merge / reclassify entries (Phase 2)")
-        print("  hermes mem4 usermind  Propose/apply a USER mind/preference summary (§11)\n")
+        print("  hermes mem4 usermind  Propose/apply a USER mind/preference summary (§11)")
+        print("  hermes mem4 promote   Frequency-based promote/demote of L0 pointer lines (P3)\n")

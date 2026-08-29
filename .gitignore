@@ -42,3 +42,6 @@ audit.db
 *.swp
 .DS_Store
 Thumbs.db
+mem4/eval/qa_fixture_real.json
+mem4/eval/_answer_eval_result.json
+__pycache__/

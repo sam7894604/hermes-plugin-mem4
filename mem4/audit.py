@@ -137,6 +137,17 @@ class Auditor:
         self.arm = arm
         self.session_id = session_id
         self._lock = threading.Lock()
+        # 圓桌裁決:audit.db 是對話敏感片段的第二副本,不能無限累積。
+        # 180 天輪替,啟動時廉價清一次。
+        if self.enabled and self.store_path.is_file():
+            try:
+                _con = sqlite3.connect(self.store_path)
+                _con.execute("DELETE FROM audit_events WHERE ts < ?",
+                             (time.time() - 180 * 86400,))
+                _con.commit()
+                _con.close()
+            except Exception:
+                pass
 
     # -- schema / connection -------------------------------------------------
 
@@ -251,11 +262,12 @@ class Auditor:
         ))
 
     def record_prefetch(self, query: str, *, injected_chars: int,
-                        baseline_inject_tokens: int = 0, mem4_inject_tokens: int = 0) -> None:
+                        baseline_inject_tokens: int = 0, mem4_inject_tokens: int = 0,
+                        route: str = "") -> None:
         self._emit(AuditEvent(
             ts=time.time(), session_id=self.session_id, arm=self.arm, kind="prefetch",
             query=query[:500], tool_called="", hit=injected_chars > 0, hit_estimated=False,
-            route="", injected_chars=injected_chars, prefetch_triggered=injected_chars > 0,
+            route=route, injected_chars=injected_chars, prefetch_triggered=injected_chars > 0,
             baseline_inject_tokens=baseline_inject_tokens, mem4_inject_tokens=mem4_inject_tokens,
         ))
 
