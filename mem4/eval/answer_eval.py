@@ -28,8 +28,19 @@ HOME = Path.home() / ".hermes"
 FIXTURE = Path(__file__).with_name("qa_fixture_real.json")
 RESULT = Path(__file__).with_name("_answer_eval_result.json")
 RECALL = HOME / "mem4" / "recall.db"
-PROXY = "http://127.0.0.1:30000/v1/chat/completions"
-MODEL = "skillclaw-model"
+API_URL = "https://api.deepseek.com/v1/chat/completions"
+MODEL = "deepseek-v4-flash"
+
+
+def _api_key() -> str:
+    """Upstream DeepSeek key — reuse skillclaw's configured key. Direct call
+    bypasses the skillclaw proxy, whose skill-injection was contaminating the
+    eval (model answered in tool-call DSML instead of prose)."""
+    cfg = (Path.home() / ".skillclaw" / "config.yaml").read_text(encoding="utf-8")
+    m = re.search(r"api_key:\s*['\"]?(sk-[A-Za-z0-9]+)", cfg)
+    if not m:
+        raise SystemExit("no upstream api key found in ~/.skillclaw/config.yaml")
+    return m.group(1)
 
 _STOP = {"https", "microfile", "assistant", "user", "mem_route", "mem4"}
 
@@ -57,15 +68,21 @@ def _check_tokens(content: str, query: str):
     """Distinctive tokens from gold content, excluding ones already in the query
     (the model could echo those without knowing anything)."""
     qnorm = re.sub(r"\s+", "", query).lower()
-    ascii_toks = re.findall(r"[A-Za-z0-9][A-Za-z0-9\.\-_:/]{4,}", content)
-    cjk_toks = re.findall(r"[一-鿿]{4,8}", content)
+    # v2 grader: URLs/paths/IDs are things a model paraphrases away — prefer
+    # mid-length plain tokens and 3-6 char CJK runs it would naturally reuse.
+    ascii_toks = [t for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-_]{3,17}", content)
+                  if not re.search(r"[/\\.]", t)]
+    cjk_toks = re.findall(r"[一-鿿]{3,6}", content)
+    num_toks = re.findall(r"\d[\d,\.]{2,11}\d", content)
     toks = []
-    for t in sorted(set(ascii_toks + cjk_toks), key=len, reverse=True):
+    seen = set()
+    for t in cjk_toks + num_toks + ascii_toks:   # 出現順序優先,CJK 優先
         tl = t.lower()
-        if tl in _STOP or tl in qnorm:
+        if tl in seen or tl in _STOP or tl in qnorm:
             continue
+        seen.add(tl)
         toks.append(t)
-        if len(toks) >= 6:
+        if len(toks) >= 10:
             break
     return toks
 
@@ -77,8 +94,10 @@ def _ask(system: str, question: str) -> str:
                      {"role": "user", "content": question}],
     }).encode()
     req = urllib.request.Request(
-        PROXY, data=body, headers={"Content-Type": "application/json"})
-    # skillclaw is local — bypass any HTTP(S)_PROXY env (known toothless pitfall)
+        API_URL, data=body,
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + _api_key()})
+    # bypass any HTTP(S)_PROXY env (known toothless pitfall)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=120) as r:
         data = json.loads(r.read().decode())
@@ -88,7 +107,9 @@ def _ask(system: str, question: str) -> str:
 def main(n: int) -> None:
     l0 = (HOME / "memories" / "MEMORY.md").read_text(encoding="utf-8")
     base_sys = ("你是個人助理,以下是你的常駐記憶(MEMORY.md):\n" + l0 +
-                "\n請根據記憶簡短回答問題;不知道就說不知道,不要編造。")
+                "\n請只用純文字直接回答問題,禁止呼叫任何工具、禁止輸出工具"
+                "呼叫格式;根據記憶與提供的資料回答,盡量引用具體名稱與數字;"
+                "不知道就說不知道,不要編造。")
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from mem4 import Mem4MemoryProvider
