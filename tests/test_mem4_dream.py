@@ -8,8 +8,8 @@ zone)", and feature-flag-off being a complete no-op.
 import json
 from datetime import datetime, timedelta, timezone
 
-from plugins.memory.mem4 import Mem4MemoryProvider
-from plugins.memory.mem4.dream import DreamProcessor, DreamState
+from mem4 import Mem4MemoryProvider
+from mem4.dream import DreamProcessor, DreamState
 
 NOW = datetime(2026, 7, 4, 12, 0, 0, tzinfo=timezone.utc)
 

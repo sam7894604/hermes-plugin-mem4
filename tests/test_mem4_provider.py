@@ -7,8 +7,8 @@ invariant, degrade-when-inactive, and idempotent init with a version marker.
 
 import json
 
-from plugins.memory.mem4 import Mem4MemoryProvider, register
-from plugins.memory.mem4.backend import normalize_code
+from mem4 import Mem4MemoryProvider, register
+from mem4.backend import normalize_code
 
 
 # -- registration -----------------------------------------------------------

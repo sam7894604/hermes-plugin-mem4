@@ -2,9 +2,9 @@
 
 import json
 
-from plugins.memory.mem4 import Mem4MemoryProvider
-from plugins.memory.mem4.audit import Auditor, estimate_tokens
-from plugins.memory.mem4.eval.harness import (
+from mem4 import Mem4MemoryProvider
+from mem4.audit import Auditor, estimate_tokens
+from mem4.eval.harness import (
     run_all, load_fixture, load_history_samples, gate, dist,
     deterministic_replay, paired_counterfactual, resident_cost,
 )

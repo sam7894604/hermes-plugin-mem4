@@ -1,5 +1,28 @@
 # mem4 — four-tier routed memory provider (⑤-minimal chassis)
 
+> Standalone [Hermes Agent](https://github.com/NousResearch/hermes-agent) memory-provider plugin, extracted from the `feat/mem4-provider-chassis` branch of a hermes-agent fork (history preserved).
+
+## Install (user plugin)
+
+```bash
+git clone https://github.com/sam7894604/hermes-plugin-mem4.git
+ln -s "$PWD/hermes-plugin-mem4/mem4" "${HERMES_HOME:-$HOME/.hermes}/plugins/mem4"   # or ./install.sh
+```
+
+Then enable it as described under **Enable** below.
+
+## Develop / test
+
+mem4 imports `agent.memory_provider`, `tools.registry` and `hermes_constants` from hermes-agent, so tests need a checkout:
+
+```bash
+pip install pytest
+HERMES_REPO=/path/to/hermes-agent pytest
+```
+
+Known issue: `tests/test_mem4_recall.py::test_backfill_in_progress_note` can segfault because `RecallStore.close()` closes the sqlite connection while the backfill worker thread is still indexing.
+
+
 Wraps the L0/L1/L2/L3 routed-memory design (ADR-018) as a Hermes
 `MemoryProvider` in **coexist / augment** mode. It strengthens the built-in
 `MEMORY.md` / `USER.md` — it never replaces them, and never writes them back.

@@ -3,8 +3,8 @@
 import json
 import time
 
-from plugins.memory.mem4 import Mem4MemoryProvider
-from plugins.memory.mem4.recall import RecallStore, _contains_cjk, _count_cjk
+from mem4 import Mem4MemoryProvider
+from mem4.recall import RecallStore, _contains_cjk, _count_cjk
 
 NOW = 1_780_000_000.0  # fixed unix ts for deterministic decay
 
