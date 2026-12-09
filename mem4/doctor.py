@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .backend import STATE_FILENAME as MEM4_STATE_FILENAME
 from .dream import (
     DREAM_STATE_FILENAME, DEFAULT_THRESHOLD, DEFAULT_STALENESS_DAYS,
 )
@@ -26,6 +27,10 @@ from .refine import DEFAULT_MEMORY_CHAR_LIMIT, REFINE_AGGRESSIVE_FILL
 #: A component that hasn't fired within this many days (when it has pending work)
 #: is flagged as stale.
 STALE_AFTER_DAYS = 14
+
+#: Mirrors ``mem4._MIN_INDEX_LEN`` (the backfill source's user-content filter).
+#: Kept local so doctor never imports the provider module (host-only imports).
+_BACKFILL_MIN_LEN = 12
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -112,6 +117,41 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
     comp["recall"] = recall
     if recall["db_exists"] and recall["docs"] == 0:
         warn.append("recall 索引為空——冷記憶檢索無資料可召回(原則③受影響)。")
+
+    # -- session import (① history backfill) --------------------------------
+    # Progress of replaying the host's state.db sessions into recall: the
+    # resumable cursor in .mem4_state.json vs the eligible user messages in
+    # state.db (same filter as the default backfill source).
+    st = _read_json(root / MEM4_STATE_FILENAME) or {}
+    cursor = int(st.get("backfill_cursor") or 0)
+    backfill = {"state_exists": (root / MEM4_STATE_FILENAME).is_file(),
+                "complete": bool(st.get("backfill_complete", False)),
+                "cursor": cursor, "source_exists": (home / "state.db").is_file(),
+                "imported": None, "total": None, "pct": None}
+    conn = _ro_conn(home / "state.db")
+    if conn is not None:
+        try:
+            q = ("SELECT count(*) FROM messages WHERE role='user' AND active=1 "
+                 "AND LENGTH(TRIM(COALESCE(content,''))) >= ?")
+            total = conn.execute(q, (_BACKFILL_MIN_LEN,)).fetchone()[0]
+            done = conn.execute(q + " AND id <= ?",
+                                (_BACKFILL_MIN_LEN, cursor)).fetchone()[0]
+            backfill.update(imported=done, total=total,
+                            pct=(done / total) if total else None)
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    comp["backfill"] = backfill
+    # Only warn while incomplete: once complete, new turns are indexed live by
+    # sync_turn, so imported < total afterwards is expected, not a fault.
+    if (not backfill["complete"] and backfill["total"]
+            and backfill["imported"] is not None
+            and backfill["imported"] < backfill["total"]):
+        warn.append(
+            f"session 匯入尚未完成:已匯入 {backfill['imported']} / {backfill['total']} 則,"
+            f"剩 {backfill['total'] - backfill['imported']} 則——下次啟動會從游標續跑;"
+            "長期卡住可跑 `hermes mem4 rebuild`。")
 
     # -- prefetch (C-①), from audit ----------------------------------------
     prefetch = {"events": 0, "trigger_rate": None, "avg_injected_chars": None,
@@ -228,6 +268,16 @@ def format_report(rep: Dict[str, Any]) -> str:
     rc = c["recall"]
     L.append(f"  ① recall    : {rc['docs']} docs (turn={rc['turns']} / microfile={rc['microfiles']})"
              f"  last={rc['last_indexed'] or '—'}")
+
+    bf = c.get("backfill") or {}
+    if bf.get("total") is not None:
+        status = "完成" if bf["complete"] else "進行中"
+        L.append(f"  session 匯入: 已匯入 {bf['imported']} / {bf['total']} 則"
+                 f" ({_fmt_pct(bf['pct'])}·{status})  cursor={bf['cursor']}")
+    elif bf:
+        src = "找不到 state.db" if not bf.get("source_exists") else "state.db 無法讀取"
+        L.append(f"  session 匯入: {'完成' if bf.get('complete') else '未完成'}"
+                 f"  cursor={bf.get('cursor', 0)} ({src})")
 
     pf = c["prefetch"]
     L.append(f"  prefetch    : {pf['events']} events  trigger={_fmt_pct(pf['trigger_rate'])}"
