@@ -137,3 +137,13 @@ def test_backfill_without_state_db(tmp_path):
     bf = rep["components"]["backfill"]
     assert bf["total"] is None and bf["source_exists"] is False
     assert "找不到 state.db" in format_report(rep)
+
+
+def test_backfill_complete_stays_100pct_as_new_turns_arrive(tmp_path):
+    # Cursor froze at completion; later turns were indexed live by sync_turn.
+    _home(tmp_path)
+    _state_db(tmp_path, n_user=5)            # user ids 1,3,5,7,9
+    _write_mem4_state(tmp_path, schema_version=1, backfill_cursor=3,
+                      backfill_complete=True)
+    bf = collect(tmp_path)["components"]["backfill"]
+    assert (bf["imported"], bf["total"], bf["pct"]) == (5, 5, 1.0)

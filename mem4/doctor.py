@@ -136,6 +136,11 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
             total = conn.execute(q, (_BACKFILL_MIN_LEN,)).fetchone()[0]
             done = conn.execute(q + " AND id <= ?",
                                 (_BACKFILL_MIN_LEN, cursor)).fetchone()[0]
+            if backfill["complete"]:
+                # Once complete, turns newer than the cursor are indexed live by
+                # sync_turn, so the cursor stops moving: counting ids <= cursor
+                # would make the % fall over time. Complete means everything.
+                done = total
             backfill.update(imported=done, total=total,
                             pct=(done / total) if total else None)
         except sqlite3.Error:
