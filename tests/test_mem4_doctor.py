@@ -82,3 +82,68 @@ def test_recall_counts_and_healthy_home_no_warnings(tmp_path):
     assert rep["components"]["recall"]["microfiles"] == 1
     assert rep["warnings"] == []
     assert "✓ 無退化告警" in format_report(rep)
+
+
+# -- session import (history backfill) progress ------------------------------
+
+def _state_db(tmp_path, n_user, short=0):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "state.db")
+    con.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, "
+                "role TEXT, content TEXT, timestamp REAL, active INTEGER)")
+    for i in range(n_user):
+        con.execute("INSERT INTO messages (session_id, role, content, timestamp, active) "
+                    "VALUES ('s', 'user', ?, 0, 1)", (f"question number {i}",))
+        con.execute("INSERT INTO messages (session_id, role, content, timestamp, active) "
+                    "VALUES ('s', 'assistant', 'answer', 0, 1)")
+    for _ in range(short):  # below the min-length filter: never imported
+        con.execute("INSERT INTO messages (session_id, role, content, timestamp, active) "
+                    "VALUES ('s', 'user', 'hi', 0, 1)")
+    con.commit()
+    con.close()
+
+
+def _write_mem4_state(tmp_path, **kw):
+    (tmp_path / "mem4" / ".mem4_state.json").write_text(json.dumps(kw), encoding="utf-8")
+
+
+def test_backfill_progress_in_progress_warns(tmp_path):
+    _home(tmp_path)
+    _state_db(tmp_path, n_user=4, short=2)   # user ids 1,3,5,7 eligible
+    _write_mem4_state(tmp_path, schema_version=1, backfill_cursor=3,
+                      backfill_complete=False)
+    rep = collect(tmp_path)
+    bf = rep["components"]["backfill"]
+    assert (bf["imported"], bf["total"]) == (2, 4)
+    assert any("session 匯入尚未完成" in w for w in rep["warnings"])
+    assert "已匯入 2 / 4 則" in format_report(rep)
+
+
+def test_backfill_complete_no_warning(tmp_path):
+    _home(tmp_path)
+    _state_db(tmp_path, n_user=3)
+    _write_mem4_state(tmp_path, schema_version=1, backfill_cursor=5,
+                      backfill_complete=True)
+    rep = collect(tmp_path)
+    bf = rep["components"]["backfill"]
+    assert (bf["imported"], bf["total"], bf["complete"]) == (3, 3, True)
+    assert not any("session 匯入" in w for w in rep["warnings"])
+    assert "完成" in format_report(rep)
+
+
+def test_backfill_without_state_db(tmp_path):
+    _home(tmp_path)
+    rep = collect(tmp_path)
+    bf = rep["components"]["backfill"]
+    assert bf["total"] is None and bf["source_exists"] is False
+    assert "找不到 state.db" in format_report(rep)
+
+
+def test_backfill_complete_stays_100pct_as_new_turns_arrive(tmp_path):
+    # Cursor froze at completion; later turns were indexed live by sync_turn.
+    _home(tmp_path)
+    _state_db(tmp_path, n_user=5)            # user ids 1,3,5,7,9
+    _write_mem4_state(tmp_path, schema_version=1, backfill_cursor=3,
+                      backfill_complete=True)
+    bf = collect(tmp_path)["components"]["backfill"]
+    assert (bf["imported"], bf["total"], bf["pct"]) == (5, 5, 1.0)
