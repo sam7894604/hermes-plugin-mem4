@@ -58,6 +58,8 @@ memory:
   provider: mem4
   mem4:
     backend: local-file      # 預設;精簡底盤中唯一的 backend
+    hotzone_nudge_fill: 0.90 # MEMORY.md 用到這個比例時,系統提示會請 agent 自己合併/移除條目
+                             # (附閒置指標降層候選);0 = 關閉
     dream:
       enabled: true          # 事件觸發整併(預設開)
       threshold: 25          # 累積幾次記憶寫入後觸發一次事件整併
@@ -171,6 +173,8 @@ hermes mem4 refine --restore [ts]  # 從備份還原 MEMORY.md(省略 ts 取最�
    - **確定性離線重放**(主要,零隨機)—— 同一組固定輸入對 baseline 與 mem4 各重放一次;逐項:標準命中(**精測**)、注入 token(**精測**)、路由。
    - **成對反事實**(paired counterfactual)—— 逐查詢同時記錄「純內建*會*注入多少」與「mem4 *實際*注入多少」,回報成對差異分布。
    - **常駐成本**(resident cost)—— session 開場的注入大小:baseline(整份 `MEMORY.md`)對 mem4(短圖例)。
+
+**日常命中率(真實流量)。** 開啟 audit 後,每次 prefetch 注入會在該回合結束時評分:`uptake` 事件記錄回覆是否真的用上注入的內容(**估計值**:回覆重用了 ≥3 個注入內容獨有、問題裡沒有的詞;原始 `overlap=<共用>/<獨有>` 會保留,之後可以重新判斷門檻)。`hermes mem4 audit --days 14` 會印出每日表格:prefetch 觸發率、回覆採用率、`mem_search`/`mem_route` 命中率與熱區提醒次數。`hermes mem4 doctor` 會顯示近 7 天的採用率。
 
 ### Fixture / 示範結果
 

@@ -85,7 +85,30 @@ def cmd_audit(args) -> None:
         pd = paired["paired_diff_tokens"]
         print(f"  paired diff min/med/max: {pd['min']:.0f}/{pd['median']:.0f}/{pd['max']:.0f}  "
               f"(mem4 cheaper {paired['mem4_cheaper_fraction']:.0%} of queries)")
+    days = int(getattr(args, "days", 0) or 0)
+    if days > 0:
+        print("\n" + format_daily_report(Auditor(db).daily_report(days), days), end="")
     print()
+
+
+def format_daily_report(rows, days: int) -> str:
+    """Render ``Auditor.daily_report`` as a fixed-width table."""
+    def pct(x):
+        return f"{x:.0%}" if isinstance(x, (int, float)) else "—"
+    head = (f"  每日命中率(近 {days} 天)\n"
+            "  date        prefetch  觸發   採用(n)       tools  search  route  nudge\n")
+    if not rows:
+        return head + "  (no events in range)\n"
+    lines = []
+    for r in rows:
+        lines.append(
+            f"  {r['date']}  {r['prefetch']:>8}  {pct(r['trigger_rate']):>4}  "
+            f"{pct(r['used_rate']):>4}({r['uptake_measured']:>3})     "
+            f"{r['tool_calls']:>5}  {pct(r['search_hit_rate']):>6}  "
+            f"{pct(r['route_hit_rate']):>5}  {r['nudges']:>5}")
+    note = ("  觸發 = prefetch 有注入的比例;採用 = 注入內容被回覆實際用上的比例"
+            "(估計值:回覆重用 ≥3 個注入獨有詞);tools = 模型主動 mem_search/mem_route。\n")
+    return head + "\n".join(lines) + "\n" + note
 
 
 def cmd_refine(args) -> None:
@@ -343,6 +366,9 @@ def register_cli(subparser) -> None:
         "audit",
         help="Query the local SQLite audit store (real-traffic measurement).",
     )
+    audit_p.add_argument("--days", type=int, default=0,
+                         help="Per-day hit-rate table for the last N days "
+                              "(prefetch trigger / reply uptake / tool hits / nudges).")
     audit_p.set_defaults(func=cmd_audit)
     dream_p = sub.add_parser(
         "dream",

@@ -1,6 +1,7 @@
 """Tests for mem4 ② — Auditor instrumentation, A/B arm, QA harness, Baserow sink."""
 
 import json
+import time
 
 from mem4 import Mem4MemoryProvider
 from mem4.audit import Auditor, estimate_tokens
@@ -299,3 +300,69 @@ def test_gate_rolls_back_without_recall_advantage():
     g = gate(replay, resident)
     assert g["passed"] is False               # recall win below threshold
     assert "ROLL BACK" in g["verdict"]
+
+
+# -- daily hit rate: reply uptake + nudge -------------------------------------
+
+def _uptake_provider(tmp_path):
+    root = tmp_path / "mem4"
+    root.mkdir(parents=True, exist_ok=True)
+    p = _audit_provider(tmp_path)
+    p.initialize("s1", hermes_home=str(tmp_path))
+    p._recall.index("turn:old", "User: where is the vps\nAssistant: the vps is lightnode "
+                    "tokyo region with ubuntu kernel and tailscale", "turn", time.time())
+    return p
+
+
+def test_uptake_used_when_reply_reuses_injected_terms(tmp_path):
+    p = _uptake_provider(tmp_path)
+    assert p.prefetch("which region is the vps in", session_id="s1")
+    p.sync_turn("which region is the vps in",
+                "It is the lightnode tokyo region on ubuntu.", session_id="s1")
+    up = [e for e in p._auditor.read_events() if e["kind"] == "uptake"]
+    assert len(up) == 1 and up[0]["hit"] is True and up[0]["hit_estimated"] is True
+    assert up[0]["route"].startswith("overlap=")
+    p.shutdown()
+
+
+def test_uptake_not_used_when_reply_ignores_injection(tmp_path):
+    p = _uptake_provider(tmp_path)
+    assert p.prefetch("which region is the vps in", session_id="s1")
+    p.sync_turn("which region is the vps in", "I am not sure, sorry.", session_id="s1")
+    up = [e for e in p._auditor.read_events() if e["kind"] == "uptake"]
+    assert len(up) == 1 and up[0]["hit"] is False
+    # scored once: a second turn without a new prefetch records nothing more
+    p.sync_turn("thanks a lot for that", "you're welcome", session_id="s1")
+    assert len([e for e in p._auditor.read_events() if e["kind"] == "uptake"]) == 1
+    p.shutdown()
+
+
+def test_daily_report_rolls_up_rates(tmp_path):
+    a = Auditor(tmp_path / "audit.db", enabled=True, arm="experiment", session_id="s1")
+    a.record_prefetch("q one long enough", injected_chars=100)
+    a.record_prefetch("q two long enough", injected_chars=0)
+    a.record_prefetch("img", injected_chars=0, route="skip-lowsig")
+    a.record_uptake("q one long enough", used=True, overlap=5, novel=9, injected_chars=100)
+    a.record_search("x", route="fts", hit=True, injected_chars=10)
+    a.record_route("sys", hit=False, injected_chars=0)
+    a.record_nudge(fill=0.95, memory_chars=95, char_limit=100, candidates=1)
+    rows = a.daily_report(7)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["prefetch"] == 2 and r["trigger_rate"] == 0.5
+    assert r["uptake_measured"] == 1 and r["used_rate"] == 1.0
+    assert r["tool_calls"] == 2 and r["search_hit_rate"] == 1.0 and r["route_hit_rate"] == 0.0
+    assert r["nudges"] == 1
+
+
+def test_nudge_recorded_once_per_session(tmp_path):
+    from mem4.refine import RefinePlanner
+    limit = RefinePlanner._resolve_char_limit("memory")
+    (tmp_path / "memories").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "memories" / "MEMORY.md").write_text("x" * int(limit * 0.95), encoding="utf-8")
+    p = _audit_provider(tmp_path)
+    p.initialize("s1", hermes_home=str(tmp_path))
+    p.system_prompt_block()
+    p.system_prompt_block()
+    assert len([e for e in p._auditor.read_events() if e["kind"] == "nudge"]) == 1
+    p.shutdown()

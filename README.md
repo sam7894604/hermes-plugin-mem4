@@ -58,6 +58,8 @@ memory:
   provider: mem4
   mem4:
     backend: local-file      # default; the only backend in the minimal chassis
+    hotzone_nudge_fill: 0.90 # when MEMORY.md is this full, the system prompt asks the agent to
+                             # consolidate it itself (lists idle-pointer candidates); 0 = off
     dream:
       enabled: true          # event-triggered consolidation (default on)
       threshold: 25          # new memory writes before an event-triggered consolidation
@@ -205,6 +207,8 @@ Value is measured with data, not estimates. Three tools ship in the box:
    - **Deterministic offline replay** (primary, zero randomness) — the same fixed input set replayed against baseline vs mem4; per item: gold hit (**precise**), injected tokens (**precise**), route.
    - **Paired counterfactual** — per query, both what pure built-in *would* inject and what mem4 *did*, reported as a paired-difference distribution.
    - **Resident cost** — session-open injection size: baseline (whole `MEMORY.md`) vs mem4 (short legend).
+
+**Daily hit rate (real traffic).** With audit on, each prefetch injection is scored when its turn ends: an `uptake` event records whether the reply actually reused what was injected (**estimated**: the reply shares ≥3 of the injection's distinctive terms that were not already in the query; the raw `overlap=<shared>/<novel>` is kept so the threshold can be re-judged). `hermes mem4 audit --days 14` prints a per-day table: prefetch trigger rate, reply uptake, `mem_search`/`mem_route` hit rate and hot-zone nudges. `hermes mem4 doctor` shows the 7-day uptake.
 
 ### Fixture / demonstrative results
 

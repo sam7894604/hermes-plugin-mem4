@@ -32,6 +32,9 @@ STALE_AFTER_DAYS = 14
 #: Kept local so doctor never imports the provider module (host-only imports).
 _BACKFILL_MIN_LEN = 12
 
+#: Mirrors ``mem4.DEFAULT_HOTZONE_NUDGE_FILL``: warn once the hot zone is this full.
+HOTZONE_WARN_FILL = 0.90
+
 
 def _read_json(path: Path) -> Optional[dict]:
     try:
@@ -160,7 +163,7 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
 
     # -- prefetch (C-①), from audit ----------------------------------------
     prefetch = {"events": 0, "trigger_rate": None, "avg_injected_chars": None,
-                "last_event": None}
+                "last_event": None, "uptake_7d": 0, "used_rate_7d": None}
     route = {"tool_calls": 0, "search_hit_rate": None, "route_hit_rate": None}
     conn = _ro_conn(root / "audit.db")
     if conn is not None:
@@ -173,6 +176,11 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
                 prefetch.update(events=pf[0], trigger_rate=pf[1],
                                 avg_injected_chars=(round(pf[2]) if pf[2] is not None else None),
                                 last_event=_iso(pf[3]))
+            up = conn.execute(
+                "SELECT count(*), avg(CASE WHEN hit=1 THEN 1.0 ELSE 0.0 END) FROM audit_events "
+                "WHERE kind='uptake' AND ts >= ?", (time.time() - 7 * 86400,)).fetchone()
+            if up and up[0]:
+                prefetch.update(uptake_7d=up[0], used_rate_7d=up[1])
             tc = conn.execute(
                 "SELECT count(*) FROM audit_events WHERE tool_called IS NOT NULL "
                 "AND tool_called <> ''").fetchone()
@@ -227,6 +235,11 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
         warn.append(
             f"熱區填充 {fill:.0%} 已達積極區但 refine 從未套用——冷細節有被驅逐流失風險"
             "(原則②)。可 `hermes mem4 refine --apply`。")
+    elif fill >= HOTZONE_WARN_FILL:
+        warn.append(
+            f"熱區已用 {mem_chars}/{limit} 字({fill:.0%}),接近上限——refine 已無可下沉內容時,"
+            "需合併/移除條目騰出空間(mem4 會在系統提示提醒 agent);"
+            "也可看 `hermes mem4 promote` 的降層提案。")
 
     # -- Dream (④) ----------------------------------------------------------
     ds = _read_json(root / DREAM_STATE_FILENAME) or {}
@@ -288,6 +301,9 @@ def format_report(rep: Dict[str, Any]) -> str:
     L.append(f"  prefetch    : {pf['events']} events  trigger={_fmt_pct(pf['trigger_rate'])}"
              f"  avg_inject={pf['avg_injected_chars'] if pf['avg_injected_chars'] is not None else '—'} chars"
              f"  last={pf['last_event'] or '—'}")
+    if pf.get("uptake_7d"):
+        L.append(f"  採用(7d)    : 回覆用上注入內容 {_fmt_pct(pf['used_rate_7d'])}"
+                 f" (n={pf['uptake_7d']},估計值)  明細:hermes mem4 audit --days 14")
 
     rt = c["route_tools"]
     L.append(f"  tools(route): model-initiated={rt['tool_calls']}  "
