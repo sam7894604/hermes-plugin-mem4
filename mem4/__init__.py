@@ -79,6 +79,9 @@ DEFAULT_PREFETCH_LIMIT = 5
 DEFAULT_MICROFILE_CHARS = 500
 #: sync_turn filter: minimum user-content length worth indexing.
 _MIN_INDEX_LEN = 12
+#: Hot-zone fill ratio at which the system prompt starts nudging the agent to
+#: consolidate MEMORY.md itself (memory.mem4.hotzone_nudge_fill; 0 disables).
+DEFAULT_HOTZONE_NUDGE_FILL = 0.90
 #: Backfill batches processed per background worker (bounded per run).
 _BACKFILL_BATCH_SIZE = 200
 
@@ -1248,8 +1251,71 @@ class Mem4MemoryProvider(MemoryProvider):
             return ""
         # Deliberately tiny: do NOT re-inject L0 (built-in already loaded
         # MEMORY.md). Just the routing legend so the model knows mem_route
-        # exists and what the codes mean (design spike §2).
-        return ROUTING_LEGEND
+        # exists and what the codes mean (design spike §2) — plus, only when
+        # the hot zone is nearly full, a one-line consolidation nudge.
+        nudge = self._hotzone_nudge()
+        return ROUTING_LEGEND + ("\n" + nudge if nudge else "")
+
+    def _resolve_hotzone_nudge_fill(self) -> float:
+        """memory.mem4.hotzone_nudge_fill (default 0.90; <=0 disables)."""
+        val: Any = None
+        if self._config and "hotzone_nudge_fill" in self._config:
+            val = self._config["hotzone_nudge_fill"]
+        else:
+            try:
+                from hermes_cli.config import load_config
+                config = load_config()
+                memory = config.get("memory", {}) if isinstance(config, dict) else {}
+                m4 = memory.get("mem4", {}) if isinstance(memory, dict) else {}
+                if isinstance(m4, dict) and "hotzone_nudge_fill" in m4:
+                    val = m4["hotzone_nudge_fill"]
+            except Exception:
+                pass
+        if val is None:
+            return DEFAULT_HOTZONE_NUDGE_FILL
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return DEFAULT_HOTZONE_NUDGE_FILL
+
+    def _hotzone_nudge(self) -> str:
+        """Ask the agent to consolidate MEMORY.md when it is nearly full.
+
+        mem4 never rewrites the built-in hot zone on its own (candidate
+        discipline); once refine has nothing left to sink, the only way to make
+        room is for the agent to merge/remove entries with its memory tool. This
+        tells it so, with the metabolism's idle-pointer demotion candidates
+        (their microfiles stay readable via mem_route). Local reads only.
+        """
+        threshold = self._resolve_hotzone_nudge_fill()
+        if threshold <= 0 or self._root is None:
+            return ""
+        home = self._root.parent
+        mem_path = home / "memories" / "MEMORY.md"
+        try:
+            chars = len(mem_path.read_text(encoding="utf-8"))
+        except OSError:
+            return ""
+        try:
+            from .refine import RefinePlanner
+            limit = RefinePlanner._resolve_char_limit("memory")
+        except Exception:
+            return ""
+        if not limit or chars / limit < threshold:
+            return ""
+        demote_codes: List[str] = []
+        try:
+            from .promote import PromotePlanner
+            _, demotes, _ = PromotePlanner(home).plan()
+            demote_codes = [code for code, _ in demotes]
+        except Exception as e:
+            logger.debug("mem4 hot-zone nudge: demote candidates failed: %s", e)
+        line = (f"⚠ MEMORY.md 已用 {chars}/{limit} 字（{chars / limit:.0%}）："
+                "新增記憶前，先用 memory 工具合併重複、移除過時條目來騰出空間。")
+        if demote_codes:
+            line += ("可優先移除的閒置指標行：" + "、".join(f"§{c}" for c in demote_codes)
+                     + "（微檔保留，之後仍可 mem_route 讀取）。")
+        return line
 
     def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
         # Feed the routing legend (and available codes) into the compression

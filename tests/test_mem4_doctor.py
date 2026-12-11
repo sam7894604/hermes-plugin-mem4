@@ -147,3 +147,19 @@ def test_backfill_complete_stays_100pct_as_new_turns_arrive(tmp_path):
                       backfill_complete=True)
     bf = collect(tmp_path)["components"]["backfill"]
     assert (bf["imported"], bf["total"], bf["pct"]) == (5, 5, 1.0)
+
+
+def test_hotzone_nearly_full_warns_even_after_refine_applied(tmp_path):
+    _home(tmp_path)
+    (tmp_path / "memories" / "MEMORY.md").write_text("x" * 190, encoding="utf-8")
+    (tmp_path / "mem4" / "_refine_state.json").write_text(
+        json.dumps({"last_applied_hash": "abc"}), encoding="utf-8")
+    rep = collect(tmp_path, char_limit=200)          # 95%
+    assert any("接近上限" in w for w in rep["warnings"])
+
+
+def test_hotzone_below_threshold_no_fill_warning(tmp_path):
+    _home(tmp_path)
+    (tmp_path / "memories" / "MEMORY.md").write_text("x" * 100, encoding="utf-8")
+    rep = collect(tmp_path, char_limit=200)          # 50%
+    assert not any("接近上限" in w for w in rep["warnings"])

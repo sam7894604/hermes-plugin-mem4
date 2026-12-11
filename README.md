@@ -58,6 +58,8 @@ memory:
   provider: mem4
   mem4:
     backend: local-file      # default; the only backend in the minimal chassis
+    hotzone_nudge_fill: 0.90 # when MEMORY.md is this full, the system prompt asks the agent to
+                             # consolidate it itself (lists idle-pointer candidates); 0 = off
     dream:
       enabled: true          # event-triggered consolidation (default on)
       threshold: 25          # new memory writes before an event-triggered consolidation

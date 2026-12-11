@@ -201,3 +201,49 @@ def test_init_adopts_existing_microfiles_not_rebuild(tmp_path):
     out = json.loads(provider.handle_tool_call("mem_route", {"code": "vlt"}))
     assert out["found"] is True
     assert original in out["result"]
+
+
+# -- hot-zone consolidation nudge --------------------------------------------
+
+def _write_memory(tmp_path, ratio):
+    from mem4.refine import RefinePlanner
+    limit = RefinePlanner._resolve_char_limit("memory")
+    (tmp_path / "memories").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "memories" / "MEMORY.md").write_text(
+        "x" * int(limit * ratio), encoding="utf-8")
+
+
+def test_hotzone_nudge_when_nearly_full(tmp_path):
+    _write_memory(tmp_path, 0.95)
+    provider = Mem4MemoryProvider({"backend": "local-file"})
+    provider.initialize("session-1", hermes_home=str(tmp_path))
+    block = provider.system_prompt_block()
+    assert "mem_route" in block
+    assert "MEMORY.md 已用" in block and "合併" in block
+
+
+def test_no_hotzone_nudge_below_threshold(tmp_path):
+    _write_memory(tmp_path, 0.50)
+    provider = Mem4MemoryProvider({"backend": "local-file"})
+    provider.initialize("session-1", hermes_home=str(tmp_path))
+    assert "MEMORY.md 已用" not in provider.system_prompt_block()
+
+
+def test_hotzone_nudge_can_be_disabled(tmp_path):
+    _write_memory(tmp_path, 0.99)
+    provider = Mem4MemoryProvider({"backend": "local-file", "hotzone_nudge_fill": 0})
+    provider.initialize("session-1", hermes_home=str(tmp_path))
+    assert "MEMORY.md 已用" not in provider.system_prompt_block()
+
+
+def test_hotzone_nudge_lists_idle_pointer_candidates(tmp_path):
+    from mem4.refine import RefinePlanner
+    limit = RefinePlanner._resolve_char_limit("memory")
+    ptr = "§oldbox ⟪mem4⟫ old host notes · mem_route(oldbox)"
+    filler = "y" * (int(limit * 0.95) - len(ptr) - 3)
+    (tmp_path / "memories").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "memories" / "MEMORY.md").write_text(
+        filler + "\n§\n" + ptr, encoding="utf-8")
+    provider = Mem4MemoryProvider({"backend": "local-file"})
+    provider.initialize("session-1", hermes_home=str(tmp_path))
+    assert "§oldbox" in provider.system_prompt_block()

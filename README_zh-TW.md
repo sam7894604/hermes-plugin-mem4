@@ -58,6 +58,8 @@ memory:
   provider: mem4
   mem4:
     backend: local-file      # 預設;精簡底盤中唯一的 backend
+    hotzone_nudge_fill: 0.90 # MEMORY.md 用到這個比例時,系統提示會請 agent 自己合併/移除條目
+                             # (附閒置指標降層候選);0 = 關閉
     dream:
       enabled: true          # 事件觸發整併(預設開)
       threshold: 25          # 累積幾次記憶寫入後觸發一次事件整併
