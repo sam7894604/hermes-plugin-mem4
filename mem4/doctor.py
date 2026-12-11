@@ -163,7 +163,7 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
 
     # -- prefetch (C-①), from audit ----------------------------------------
     prefetch = {"events": 0, "trigger_rate": None, "avg_injected_chars": None,
-                "last_event": None}
+                "last_event": None, "uptake_7d": 0, "used_rate_7d": None}
     route = {"tool_calls": 0, "search_hit_rate": None, "route_hit_rate": None}
     conn = _ro_conn(root / "audit.db")
     if conn is not None:
@@ -176,6 +176,11 @@ def collect(home, *, char_limit: Optional[int] = None) -> Dict[str, Any]:
                 prefetch.update(events=pf[0], trigger_rate=pf[1],
                                 avg_injected_chars=(round(pf[2]) if pf[2] is not None else None),
                                 last_event=_iso(pf[3]))
+            up = conn.execute(
+                "SELECT count(*), avg(CASE WHEN hit=1 THEN 1.0 ELSE 0.0 END) FROM audit_events "
+                "WHERE kind='uptake' AND ts >= ?", (time.time() - 7 * 86400,)).fetchone()
+            if up and up[0]:
+                prefetch.update(uptake_7d=up[0], used_rate_7d=up[1])
             tc = conn.execute(
                 "SELECT count(*) FROM audit_events WHERE tool_called IS NOT NULL "
                 "AND tool_called <> ''").fetchone()
@@ -296,6 +301,9 @@ def format_report(rep: Dict[str, Any]) -> str:
     L.append(f"  prefetch    : {pf['events']} events  trigger={_fmt_pct(pf['trigger_rate'])}"
              f"  avg_inject={pf['avg_injected_chars'] if pf['avg_injected_chars'] is not None else '—'} chars"
              f"  last={pf['last_event'] or '—'}")
+    if pf.get("uptake_7d"):
+        L.append(f"  採用(7d)    : 回覆用上注入內容 {_fmt_pct(pf['used_rate_7d'])}"
+                 f" (n={pf['uptake_7d']},估計值)  明細:hermes mem4 audit --days 14")
 
     rt = c["route_tools"]
     L.append(f"  tools(route): model-initiated={rt['tool_calls']}  "

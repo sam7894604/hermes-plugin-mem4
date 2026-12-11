@@ -271,6 +271,31 @@ class Auditor:
             baseline_inject_tokens=baseline_inject_tokens, mem4_inject_tokens=mem4_inject_tokens,
         ))
 
+    def record_uptake(self, query: str, *, used: bool, overlap: int, novel: int,
+                      injected_chars: int) -> None:
+        """Did the reply actually use what prefetch injected? (daily hit rate)
+
+        ESTIMATED (``hit_estimated=1``): ``used`` means the assistant reply
+        reused >= a few of the injected snippet's distinctive terms (terms that
+        were not already in the user's query). ``route`` keeps the raw
+        ``overlap=<shared>/<novel>`` so the threshold can be re-judged later.
+        """
+        self._emit(AuditEvent(
+            ts=time.time(), session_id=self.session_id, arm=self.arm, kind="uptake",
+            query=query[:500], tool_called="", hit=used, hit_estimated=True,
+            route=f"overlap={int(overlap)}/{int(novel)}", injected_chars=injected_chars,
+        ))
+
+    def record_nudge(self, *, fill: float, memory_chars: int, char_limit: int,
+                     candidates: int) -> None:
+        """The hot-zone consolidation nudge was put in the system prompt."""
+        self._emit(AuditEvent(
+            ts=time.time(), session_id=self.session_id, arm=self.arm, kind="nudge",
+            query=f"fill={fill:.3f}", tool_called="", hit=None, hit_estimated=False,
+            route=f"chars={int(memory_chars)}/{int(char_limit)};candidates={int(candidates)}",
+            injected_chars=0,
+        ))
+
     def record_refine(self, *, before_bytes: int, after_bytes: int, microfiles: int,
                       archived: int, before_tokens: int, after_tokens: int,
                       applied: bool) -> None:
@@ -354,7 +379,8 @@ class Auditor:
             r = e.get("route") or "none"
             route_dist[r] = route_dist.get(r, 0) + 1
 
-        injected = [int(e.get("injected_chars", 0)) for e in events]
+        injected = [int(e.get("injected_chars", 0)) for e in events
+                    if e.get("kind") in {"search", "route", "prefetch"}]
         avg_injected = (sum(injected) / len(injected)) if injected else 0.0
 
         # Paired token diff over events that carry it (search + prefetch).
@@ -383,6 +409,56 @@ class Auditor:
             "est_avg_injected_tokens": estimate_tokens(int(avg_injected)),
             "median_paired_diff_tokens": round(median_paired, 1),
         }
+
+    def daily_report(self, days: int = 14) -> List[Dict[str, Any]]:
+        """Per-day hit-rate rollup over the last ``days`` days (local time).
+
+        * prefetch   — turns prefetch looked at (low-signal skips excluded)
+        * triggered  — share of those where something was injected
+        * used       — share of measured injections the reply actually reused
+                       (``uptake`` events; estimated, see ``record_uptake``)
+        * tools / search_hit / route_hit — model-initiated recall and its hit rate
+        * nudges     — times the hot-zone consolidation nudge was shown
+        """
+        if not self.store_path.is_file():
+            return []
+        since = time.time() - max(1, int(days)) * 86400
+        try:
+            conn = sqlite3.connect(f"file:{self.store_path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return []
+        try:
+            rows = conn.execute(
+                "SELECT date(ts,'unixepoch','localtime') d,"
+                " sum(kind='prefetch' AND route<>'skip-lowsig'),"
+                " sum(kind='prefetch' AND route<>'skip-lowsig' AND prefetch_triggered=1),"
+                " sum(kind='uptake'), sum(kind='uptake' AND hit=1),"
+                " sum(kind IN ('search','route')),"
+                " sum(kind='search'), sum(kind='search' AND hit=1),"
+                " sum(kind='route'), sum(kind='route' AND hit=1),"
+                " sum(kind='nudge')"
+                " FROM audit_events WHERE ts >= ? GROUP BY d ORDER BY d",
+                (since,)).fetchall()
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+        def _r(n, d):
+            return (n / d) if d else None
+
+        out = []
+        for d, pf, trig, up, used, tools, se, se_hit, ro, ro_hit, nudges in rows:
+            out.append({
+                "date": d, "prefetch": pf or 0,
+                "trigger_rate": _r(trig or 0, pf or 0),
+                "uptake_measured": up or 0, "used_rate": _r(used or 0, up or 0),
+                "tool_calls": tools or 0,
+                "search_hit_rate": _r(se_hit or 0, se or 0),
+                "route_hit_rate": _r(ro_hit or 0, ro or 0),
+                "nudges": nudges or 0,
+            })
+        return out
 
     def summary(self) -> Dict[str, Any]:
         """Convenience: read the store and summarize it in one call."""

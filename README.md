@@ -208,6 +208,8 @@ Value is measured with data, not estimates. Three tools ship in the box:
    - **Paired counterfactual** — per query, both what pure built-in *would* inject and what mem4 *did*, reported as a paired-difference distribution.
    - **Resident cost** — session-open injection size: baseline (whole `MEMORY.md`) vs mem4 (short legend).
 
+**Daily hit rate (real traffic).** With audit on, each prefetch injection is scored when its turn ends: an `uptake` event records whether the reply actually reused what was injected (**estimated**: the reply shares ≥3 of the injection's distinctive terms that were not already in the query; the raw `overlap=<shared>/<novel>` is kept so the threshold can be re-judged). `hermes mem4 audit --days 14` prints a per-day table: prefetch trigger rate, reply uptake, `mem_search`/`mem_route` hit rate and hot-zone nudges. `hermes mem4 doctor` shows the 7-day uptake.
+
 ### Fixture / demonstrative results
 
 - **Resident hot-zone size** — the ADR-018 design measured a reduction of **2,175 → 665 characters, ≈ −69 %** on its fixture dataset. *(示範 / fixture measurement — your reduction depends on how large your `MEMORY.md` is; the mechanism is "inject a short legend instead of the whole hot zone.")*

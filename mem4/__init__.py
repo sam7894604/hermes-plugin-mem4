@@ -82,6 +82,11 @@ _MIN_INDEX_LEN = 12
 #: Hot-zone fill ratio at which the system prompt starts nudging the agent to
 #: consolidate MEMORY.md itself (memory.mem4.hotzone_nudge_fill; 0 disables).
 DEFAULT_HOTZONE_NUDGE_FILL = 0.90
+#: Uptake (daily hit rate): a reply "used" the prefetch injection when it
+#: reuses at least this many of the injection's distinctive terms.
+_UPTAKE_MIN_SHARED = 3
+#: Pending prefetch injections kept for uptake scoring (bounded, per session).
+_UPTAKE_PENDING_MAX = 64
 #: Backfill batches processed per background worker (bounded per run).
 _BACKFILL_BATCH_SIZE = 200
 
@@ -205,6 +210,10 @@ class Mem4MemoryProvider(MemoryProvider):
         # reader; tests inject a fake. See set_backfill_source().
         self._backfill_source: Optional[Callable[[int, int], Iterable[Tuple[int, str, str, float]]]] = None
         self._backfill_thread: Optional[threading.Thread] = None
+        # Uptake measurement: session_id -> (query, distinctive injected terms,
+        # injected chars), set by prefetch and scored by the next sync_turn.
+        self._pending_uptake: Dict[str, Tuple[str, set, int]] = {}
+        self._nudge_recorded_for: Optional[str] = None  # once per session
         # ② Auditor + A/B arm + measurement baselines
         self._auditor: Optional[Auditor] = None
         self._arm = ARM_EXPERIMENT
@@ -1051,7 +1060,35 @@ class Mem4MemoryProvider(MemoryProvider):
                 )
             except Exception:
                 pass
+            if text:
+                self._remember_injection(session_id, q, text)
         return text
+
+    def _remember_injection(self, session_id: str, query: str, text: str) -> None:
+        """Keep the injection's distinctive terms for uptake scoring at sync_turn."""
+        try:
+            novel = gate.terms(text) - gate.terms(query)
+        except Exception:
+            return
+        if not novel:
+            return
+        if len(self._pending_uptake) >= _UPTAKE_PENDING_MAX:
+            self._pending_uptake.pop(next(iter(self._pending_uptake)), None)
+        self._pending_uptake[session_id or ""] = (query, novel, len(text))
+
+    def _score_uptake(self, session_id: str, assistant_content: str) -> None:
+        """Record whether this turn's reply reused the prefetch injection."""
+        pending = self._pending_uptake.pop(session_id or "", None)
+        if pending is None or self._auditor is None:
+            return
+        query, novel, chars = pending
+        try:
+            shared = len(novel & gate.terms(assistant_content or ""))
+            self._auditor.record_uptake(
+                query, used=shared >= _UPTAKE_MIN_SHARED, overlap=shared,
+                novel=len(novel), injected_chars=chars)
+        except Exception:
+            pass
 
     def _compose_prefetch(self, hits, query=None, l0_terms=None, drop_stats=None, surfaced=None) -> Tuple[str, int]:
         """Assemble prefetch text from recall hits, microfiles first & fuller.
@@ -1188,6 +1225,8 @@ class Mem4MemoryProvider(MemoryProvider):
         """
         if not self._active or self._recall is None:
             return
+        # Score uptake first: it must not depend on the indexing filters below.
+        self._score_uptake(session_id, assistant_content)
         user_content = (user_content or "").strip()
         if len(user_content) < _MIN_INDEX_LEN:
             return
@@ -1310,6 +1349,14 @@ class Mem4MemoryProvider(MemoryProvider):
             demote_codes = [code for code, _ in demotes]
         except Exception as e:
             logger.debug("mem4 hot-zone nudge: demote candidates failed: %s", e)
+        if self._auditor is not None and self._nudge_recorded_for != self._session_id:
+            self._nudge_recorded_for = self._session_id
+            try:
+                self._auditor.record_nudge(
+                    fill=chars / limit, memory_chars=chars, char_limit=limit,
+                    candidates=len(demote_codes))
+            except Exception:
+                pass
         line = (f"⚠ MEMORY.md 已用 {chars}/{limit} 字（{chars / limit:.0%}）："
                 "新增記憶前，先用 memory 工具合併重複、移除過時條目來騰出空間。")
         if demote_codes:
